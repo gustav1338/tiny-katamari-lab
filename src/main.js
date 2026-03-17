@@ -15,9 +15,9 @@ app.innerHTML = `
     <main class="stage-wrap">
       <canvas id="game" width="1400" height="900" aria-label="Tiny Katamari canvas"></canvas>
       <div class="overlay" data-role="message">
-        Roll into smaller things. Grow. Then eat the big stuff.
+        Flick from the ball in any direction. Momentum does the rest.
       </div>
-      <div class="controls-hint">Drag anywhere to steer · WASD/Arrows also work</div>
+      <div class="controls-hint">Touch and flick · Momentum carries you · Arrow keys still work</div>
     </main>
   </div>
 `
@@ -36,7 +36,6 @@ const colors = {
   player: '#1f5aa6',
   playerCore: '#ffcc33',
   text: '#1b1b1b',
-  shadow: 'rgba(0,0,0,0.12)',
 }
 
 const tierDefs = [
@@ -65,11 +64,11 @@ const objectPlan = [
 
 const labelMap = Object.fromEntries(tierDefs.map((tier) => [tier.name, tier]))
 const foods = []
-let pointer = null
 const keys = new Set()
 let flashTimer = 0
 let win = false
 let lastTime = performance.now()
+let activeFlick = null
 
 const player = {
   x: world.width * 0.12,
@@ -78,11 +77,14 @@ const player = {
   vy: 0,
   radius: 12,
   mass: 0,
-  angle: 0,
 }
 
 function rand(min, max) {
   return Math.random() * (max - min) + min
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value))
 }
 
 function addObject(name, radius, x, y) {
@@ -126,10 +128,6 @@ const resizeObserver = new ResizeObserver(resizeCanvas)
 resizeObserver.observe(canvas)
 resizeCanvas()
 
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value))
-}
-
 function currentTarget() {
   const next = foods
     .filter((item) => !item.collected && item.radius > player.radius * 0.92)
@@ -149,33 +147,76 @@ function collect(item) {
   setMessage(`Absorbed ${item.name}. Keep rolling.`)
 }
 
-function update(dt) {
-  let ax = 0
-  let ay = 0
-
-  if (pointer) {
-    ax += pointer.dx
-    ay += pointer.dy
+function screenToWorld(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect()
+  const localX = clientX - rect.left
+  const localY = clientY - rect.top
+  const camX = clamp(player.x - rect.width / 2, 0, world.width - rect.width)
+  const camY = clamp(player.y - rect.height / 2, 0, world.height - rect.height)
+  return {
+    x: localX + camX,
+    y: localY + camY,
   }
-  if (keys.has('ArrowLeft') || keys.has('a')) ax -= 1
-  if (keys.has('ArrowRight') || keys.has('d')) ax += 1
-  if (keys.has('ArrowUp') || keys.has('w')) ay -= 1
-  if (keys.has('ArrowDown') || keys.has('s')) ay += 1
+}
 
-  const len = Math.hypot(ax, ay) || 1
-  ax /= len
-  ay /= len
+function launchFromFlick(start, end, dtMs) {
+  const dx = end.x - start.x
+  const dy = end.y - start.y
+  const distance = Math.hypot(dx, dy)
+  if (distance < 12) {
+    setMessage('Short flick. Pull farther for more momentum.')
+    return
+  }
 
-  const speed = clamp(230 - player.radius * 1.4, 90, 230)
-  player.vx += ax * speed * dt
-  player.vy += ay * speed * dt
-  player.vx *= 0.92
-  player.vy *= 0.92
-  player.x = clamp(player.x + player.vx * dt, player.radius, world.width - player.radius)
-  player.y = clamp(player.y + player.vy * dt, player.radius, world.height - player.radius)
+  const directionX = dx / distance
+  const directionY = dy / distance
+  const duration = clamp(dtMs, 16, 240)
+  const strength = clamp((distance / duration) * 165, 180, 760)
+  const weight = clamp(1 - (player.radius - 12) / 120, 0.35, 1)
 
-  if (Math.hypot(player.vx, player.vy) > 4) {
-    player.angle += Math.hypot(player.vx, player.vy) * dt * 0.04
+  player.vx += directionX * strength * weight
+  player.vy += directionY * strength * weight
+  setMessage(`Flick launched ${distance.toFixed(0)} px.`)
+}
+
+function update(dt) {
+  let impulseX = 0
+  let impulseY = 0
+
+  if (keys.has('ArrowLeft') || keys.has('a')) impulseX -= 1
+  if (keys.has('ArrowRight') || keys.has('d')) impulseX += 1
+  if (keys.has('ArrowUp') || keys.has('w')) impulseY -= 1
+  if (keys.has('ArrowDown') || keys.has('s')) impulseY += 1
+
+  if (impulseX || impulseY) {
+    const len = Math.hypot(impulseX, impulseY) || 1
+    const thrust = clamp(460 - player.radius * 2.2, 160, 460)
+    player.vx += (impulseX / len) * thrust * dt
+    player.vy += (impulseY / len) * thrust * dt
+  }
+
+  const friction = Math.pow(0.22, dt)
+  player.vx *= friction
+  player.vy *= friction
+
+  const maxSpeed = clamp(520 - player.radius * 2.5, 165, 520)
+  const speed = Math.hypot(player.vx, player.vy)
+  if (speed > maxSpeed) {
+    const scale = maxSpeed / speed
+    player.vx *= scale
+    player.vy *= scale
+  }
+
+  player.x += player.vx * dt
+  player.y += player.vy * dt
+
+  if (player.x < player.radius || player.x > world.width - player.radius) {
+    player.x = clamp(player.x, player.radius, world.width - player.radius)
+    player.vx *= -0.28
+  }
+  if (player.y < player.radius || player.y > world.height - player.radius) {
+    player.y = clamp(player.y, player.radius, world.height - player.radius)
+    player.vy *= -0.28
   }
 
   for (const item of foods) {
@@ -188,13 +229,13 @@ function update(dt) {
       if (item.radius <= player.radius * 0.92) {
         collect(item)
       } else {
-        const push = (touchDistance - dist) * 0.4
+        const push = (touchDistance - dist) * 0.5
         const nx = dx / (dist || 1)
         const ny = dy / (dist || 1)
         player.x -= nx * push
         player.y -= ny * push
-        player.vx -= nx * 20 * dt
-        player.vy -= ny * 20 * dt
+        player.vx -= nx * 28 * dt
+        player.vy -= ny * 28 * dt
         setMessage(`Too big: ${item.name}. Grow first.`)
       }
     }
@@ -212,7 +253,7 @@ function update(dt) {
   flashTimer = Math.max(0, flashTimer - dt)
 }
 
-function drawWorld() {
+function drawWorld(now) {
   const w = canvas.clientWidth
   const h = canvas.clientHeight
   ctx.clearRect(0, 0, w, h)
@@ -247,7 +288,7 @@ function drawWorld() {
 
   for (const item of foods) {
     if (item.collected) continue
-    const bob = Math.sin(performance.now() * 0.0015 + item.wobble) * 2
+    const bob = Math.sin(now * 0.0015 + item.wobble) * 2
     ctx.save()
     ctx.translate(item.x, item.y + bob)
     ctx.fillStyle = item.color
@@ -268,7 +309,6 @@ function drawWorld() {
 
   ctx.save()
   ctx.translate(player.x, player.y)
-  ctx.rotate(player.angle)
   ctx.fillStyle = flashTimer > 0 ? '#2d7be6' : colors.player
   ctx.beginPath()
   ctx.arc(0, 0, player.radius, 0, Math.PI * 2)
@@ -286,6 +326,28 @@ function drawWorld() {
   }
   ctx.restore()
 
+  if (activeFlick) {
+    ctx.save()
+    ctx.strokeStyle = '#1b1b1b'
+    ctx.lineWidth = 4
+    ctx.beginPath()
+    ctx.moveTo(activeFlick.start.x, activeFlick.start.y)
+    ctx.lineTo(activeFlick.current.x, activeFlick.current.y)
+    ctx.stroke()
+
+    const dx = activeFlick.current.x - activeFlick.start.x
+    const dy = activeFlick.current.y - activeFlick.start.y
+    const angle = Math.atan2(dy, dx)
+    ctx.fillStyle = '#1b1b1b'
+    ctx.beginPath()
+    ctx.moveTo(activeFlick.current.x, activeFlick.current.y)
+    ctx.lineTo(activeFlick.current.x - Math.cos(angle - 0.45) * 16, activeFlick.current.y - Math.sin(angle - 0.45) * 16)
+    ctx.lineTo(activeFlick.current.x - Math.cos(angle + 0.45) * 16, activeFlick.current.y - Math.sin(angle + 0.45) * 16)
+    ctx.closePath()
+    ctx.fill()
+    ctx.restore()
+  }
+
   ctx.restore()
 }
 
@@ -293,40 +355,39 @@ function frame(now) {
   const dt = Math.min(0.033, (now - lastTime) / 1000)
   lastTime = now
   update(dt)
-  drawWorld()
+  drawWorld(now)
   requestAnimationFrame(frame)
-}
-
-function updatePointer(clientX, clientY) {
-  const rect = canvas.getBoundingClientRect()
-  const x = clientX - rect.left
-  const y = clientY - rect.top
-  const cx = rect.width / 2
-  const cy = rect.height / 2
-  const dx = x - cx
-  const dy = y - cy
-  const mag = Math.hypot(dx, dy) || 1
-  pointer = {
-    dx: clamp(dx / mag, -1, 1),
-    dy: clamp(dy / mag, -1, 1),
-  }
 }
 
 canvas.addEventListener('pointerdown', (event) => {
   event.preventDefault()
   canvas.setPointerCapture(event.pointerId)
-  updatePointer(event.clientX, event.clientY)
+  const point = screenToWorld(event.clientX, event.clientY)
+  activeFlick = {
+    id: event.pointerId,
+    start: point,
+    current: point,
+    startedAt: performance.now(),
+  }
 })
+
 canvas.addEventListener('pointermove', (event) => {
-  if (event.buttons === 0 && event.pointerType !== 'touch') return
+  if (!activeFlick || activeFlick.id !== event.pointerId) return
   event.preventDefault()
-  updatePointer(event.clientX, event.clientY)
+  activeFlick.current = screenToWorld(event.clientX, event.clientY)
 })
-canvas.addEventListener('pointerup', () => {
-  pointer = null
-})
+
+function finishFlick(event) {
+  if (!activeFlick || activeFlick.id !== event.pointerId) return
+  event.preventDefault()
+  const end = screenToWorld(event.clientX, event.clientY)
+  launchFromFlick(activeFlick.start, end, performance.now() - activeFlick.startedAt)
+  activeFlick = null
+}
+
+canvas.addEventListener('pointerup', finishFlick)
 canvas.addEventListener('pointercancel', () => {
-  pointer = null
+  activeFlick = null
 })
 
 window.addEventListener('keydown', (event) => {
@@ -342,5 +403,5 @@ window.addEventListener('keyup', (event) => {
 document.addEventListener('gesturestart', (event) => event.preventDefault())
 document.addEventListener('touchmove', (event) => event.preventDefault(), { passive: false })
 
-setMessage('Roll into smaller things. Grow. Then eat the big stuff.')
+setMessage('Flick from the ball in any direction. Momentum does the rest.')
 requestAnimationFrame(frame)
